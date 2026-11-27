@@ -94,7 +94,7 @@
           return type(wait, x.j.reply);
         }
         wait.classList.add('ai__msg--err');
-        wait.textContent = (x.j.error || 'El asistente no está disponible ahora mismo.') + (x.j.email && (x.j.error || '').indexOf('@') < 0 ? ' Puedes escribir a Gabriel a ' + x.j.email + '.' : '');
+        wait.textContent = (x.j.error || 'El asistente no está disponible ahora mismo.') + (x.j.code ? ' (código ' + x.j.code + ')' : '') + (x.j.email && (x.j.error || '').indexOf('@') < 0 ? ' Puedes escribir a Gabriel a ' + x.j.email + '.' : '');
         history.pop();
       })
       .catch(function () {

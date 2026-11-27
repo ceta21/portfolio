@@ -7,7 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+// llama-3.3-70b-versatile se retiró el 16/08/2026; se prueban estos modelos en orden.
+const MODELS = (process.env.GROQ_MODEL ? [process.env.GROQ_MODEL] : []).concat(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
 const MAX_MSG = 500;          // caracteres por mensaje del visitante
 const MAX_HISTORY = 8;        // mensajes de contexto que se envían
 const LIMIT = Number(process.env.CHAT_LIMIT || 20); // mensajes por IP y hora
@@ -111,25 +112,39 @@ module.exports = async function handler(req, res) {
     return send(res, 400, { error: 'Falta la pregunta' });
   }
 
+  const messages = [{ role: 'system', content: systemPrompt(D) }].concat(history);
   try {
-    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.GROQ_API_KEY },
-      body: JSON.stringify({
-        model: MODEL,
-        temperature: 0.2,
-        max_tokens: 350,
-        messages: [{ role: 'system', content: systemPrompt(D) }].concat(history)
-      })
-    });
-    if (!r.ok) {
-      const status = r.status === 429 ? 429 : 502;
-      return send(res, status, { error: status === 429 ? 'El asistente está muy solicitado ahora mismo. Prueba en un momento.' : 'El asistente no está disponible ahora mismo.', email: D.email });
+    let lastStatus = 0;
+    for (const model of MODELS) {
+      const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.GROQ_API_KEY },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          max_completion_tokens: 900,
+          reasoning_effort: 'low',
+          include_reasoning: false,
+          messages
+        })
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const reply = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
+        if (reply) return send(res, 200, { reply });
+        console.error('[chat] respuesta vacía de', model);
+        lastStatus = 502;
+        continue;
+      }
+      lastStatus = r.status;
+      console.error('[chat] Groq', model, r.status, (await r.text().catch(() => '')).slice(0, 300));
+      // 401/403: clave mala; 429: cuota. No tiene sentido probar otro modelo.
+      if (r.status === 401 || r.status === 403 || r.status === 429) break;
     }
-    const j = await r.json();
-    const reply = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content || '').trim();
-    return send(res, 200, { reply: reply || OFF_TOPIC });
+    if (lastStatus === 429) return send(res, 429, { error: 'El asistente está muy solicitado ahora mismo. Prueba en un momento.', email: D.email });
+    return send(res, 502, { error: 'El asistente no está disponible ahora mismo.', email: D.email, code: lastStatus });
   } catch (e) {
+    console.error('[chat] fallo de red', e && e.message);
     return send(res, 502, { error: 'El asistente no está disponible ahora mismo.', email: D.email });
   }
 };
